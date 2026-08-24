@@ -3,6 +3,9 @@
 // end-to-end (draft → LLM stream → completed response, origin guard, error
 // paths, 404).
 import { apply, inject, name } from '../lib/index.js'
+import { existsSync } from 'node:fs'
+import { join as joinPath } from 'node:path'
+import { homedir } from 'node:os'
 
 let pass = 0, fail = 0
 function check(label, got, expect) {
@@ -101,6 +104,8 @@ check('system 含 CLEAR 框架', lastOptions.system.includes('CLEAR'), true)
 check('system 含 RTF 框架', lastOptions.system.includes('RTF'), true)
 check('system 覆盖六维度', ['ROLE', 'GOAL', 'CONTEXT', 'AUDIENCE', 'OUTPUT FORMAT'].every((k) => lastOptions.system.includes(k)), true)
 check('messages 一条 user', lastOptions.messages.length === 1 && lastOptions.messages[0].role === 'user', true)
+check('成功未带截断标记', okData.truncated, false)
+check('成功非缓存', okData.cached, false)
 
 /* ---- defaults (no config) ---- */
 streamCalls = []
@@ -110,15 +115,27 @@ check('缺省路由状态码', d1.status, 200)
 check('缺省 provider=deepseek-official', lastOptions.provider, 'deepseek-official')
 check('缺省 model=deepseek-v4-flash', lastOptions.model, 'deepseek-v4-flash')
 
-/* ---- answers 拼接 ---- */
+/* ---- answers 拼接 + 记忆上下文 ---- */
 streamCalls = []
 const rA = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: '写邮件', goal: '催客户付尾款', constraints: '语气客气', format: '' }))
 check('answers 请求状态码', rA.status, 200)
 const userText = lastOptions.messages[0].content.map((b) => b.text).join('')
-check('answers 拼接目标', userText.includes('用户补充说明') && userText.includes('目标：催客户付尾款'), true)
-check('answers 拼接约束', userText.includes('约束：语气客气'), true)
+check('answers 拼接目标', userText.includes('USER_CLARIFICATIONS') && userText.includes('GOAL: 催客户付尾款'), true)
+check('answers 拼接约束', userText.includes('CONSTRAINTS: 语气客气'), true)
 check('answers 跳过空项', userText.includes('输出格式：'), false)
 check('answers 保留原文', userText.includes('写邮件'), true)
+
+/* ---- 记忆上下文注入（读本机真实 USER.md 验证链路） ---- */
+const userMemoryFile = joinPath(homedir(), '.dsh', 'memories', 'USER.md')
+streamCalls = []
+const rM = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: '写邮件' }))
+const memText = lastOptions.messages[0].content.map((b) => b.text).join('')
+if (existsSync(userMemoryFile)) {
+  check('记忆上下文含用户偏好标头', memText.includes('USER_PREFERENCES'), true)
+  check('记忆上下文含草稿', memText.includes('写邮件'), true)
+} else {
+  check('无 USER.md 时正常补全', JSON.parse(rM.body).ok, true)
+}
 
 /* ---- route 覆盖：client 携带当前选中模型 ---- */
 streamCalls = []
@@ -128,7 +145,7 @@ check('route.provider 覆盖默认', lastOptions.provider, 'opencode-go')
 check('route.model 覆盖默认', lastOptions.model, 'deepseek-v4-flash')
 check('route.reasoningEffort 透传', lastOptions.reasoningEffort, 'max')
 streamCalls = []
-const rR2 = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 'x' }))
+const rR2 = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 'x2' }))
 check('无 route 时用默认 provider', lastOptions.provider, 'deepseek-official')
 check('无 route 时不带 reasoningEffort', lastOptions.reasoningEffort, undefined)
 
@@ -140,7 +157,7 @@ check('Origin 不一致 → 403', rG2.status, 403)
 
 /* ---- model error path ---- */
 apply({ ...fakeCtx, llm: { stream: (o) => failStream({ kind: 'error', failure: { code: 'AUTH', message: 'bad key' } }) } }, { provider: 'p', model: 'm' })
-const rE = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 'x' }))
+const rE = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 'fail-key-1' }))
 const errData = JSON.parse(rE.body)
 check('模型错误 ok=false', errData.ok, false)
 check('错误带 code', errData.error.includes('AUTH'), true)
@@ -153,17 +170,69 @@ apply({ ...fakeCtx, llm: { stream: (o) => (async function* () {
   yield { type: 'block-end', index: 0, block: { type: 'text', id: 'b0', text: '部分补全结果' } }
   yield { type: 'finish', reason: { kind: 'max-tokens' } }
 })() } }, { provider: 'p', model: 'm' })
-const rMT = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 'x' }))
+const rMT = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 'mt-key-2' }))
 const mtData = JSON.parse(rMT.body)
 check('max-tokens 容错 ok=true', mtData.ok, true)
 check('max-tokens 返回部分文本', mtData.completed, '部分补全结果')
+check('max-tokens 带截断标记', mtData.truncated, true)
+
+/* ---- 超时降级：有部分结果时返回 truncated 而非报错 ---- */
+apply({ ...fakeCtx, llm: { stream: (o) => (async function* () {
+  yield { type: 'block-start', index: 0, blockType: 'text' }
+  yield { type: 'text-delta', index: 0, text: '这是超时前的部分补全结果内容' }
+  await new Promise(() => {})   // 永不结束：逼出超时
+})() } }, { provider: 'p', model: 'm', timeoutMs: 50 })
+const pendingTO = callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 'timeout-key' }))
+// 保持事件循环活跃（ref 定时器），让 handler 里的 unref 50ms 超时能按时触发
+await new Promise((r) => setTimeout(r, 150))
+const rTO = await pendingTO
+const toData = JSON.parse(rTO.body)
+check('超时降级 ok=true', toData.ok, true)
+check('超时降级 truncated=true', toData.truncated, true)
+check('超时降级返回部分文本', toData.completed, '这是超时前的部分补全结果内容')
+
+/* ---- 本地缓存：相同请求二次秒回 ---- */
+apply(fakeCtx, { provider: 'p', model: 'm', maxTokens: 99 })
+streamCalls = []
+const c1 = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: '缓存测试草稿' }))
+const c1d = JSON.parse(c1.body)
+check('首次补全 ok', c1d.ok, true)
+check('首次 non-cached', c1d.cached, false)
+check('首次调用 LLM 一次', streamCalls.length, 1)
+const c2 = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: '缓存测试草稿' }))
+const c2d = JSON.parse(c2.body)
+check('二次缓存命中 ok', c2d.ok, true)
+check('二次 cached=true', c2d.cached, true)
+check('二次结果一致', c2d.completed, c1d.completed)
+check('二次未调用 LLM', streamCalls.length, 1)
+
+/* ---- forceRoute：config 强制路由，忽略 client 携带的选择 ---- */
+apply(fakeCtx, { provider: 'official-x', model: 'm-x', forceRoute: true })
+streamCalls = []
+const rF = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 'fr-key', provider: 'opencode-go', model: 'deepseek-v4-flash' }))
+check('forceRoute 请求 ok', JSON.parse(rF.body).ok, true)
+check('forceRoute 用 config provider', lastOptions.provider, 'official-x')
+check('forceRoute 用 config model', lastOptions.model, 'm-x')
+apply(fakeCtx, { provider: 'p', model: 'm', maxTokens: 99 })
+streamCalls = []
+const rF2 = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 'fr-key-2', provider: 'opencode-go', model: 'deepseek-v4-flash' }))
+check('非 forceRoute 仍用 client 路由', lastOptions.provider, 'opencode-go')
+
+/* ---- status 端点（只读诊断，无 Origin 校验） ---- */
+const rS = await callHandler('GET', '/dsh-prompt-completer/status', { host: '127.0.0.1:3080' }, null)
+const sData = JSON.parse(rS.body)
+check('status ok=true', sData.ok, true)
+check('status 暴露 provider', sData.config.provider, 'p')
+check('status 暴露 timeoutMs', sData.config.timeoutMs, 10000)
+check('status 暴露缓存条目数', typeof sData.cache.entries, 'number')
 
 /* ---- 404 & bad body ---- */
+streamCalls = []
 const r404 = await callHandler('GET', '/dsh-prompt-completer/other', { host: 'h', origin: 'http://h' }, null)
 check('未知路径 404', r404.status, 404)
 const rBad = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, 'not json')
 check('坏 body 不崩溃且 ok=false', JSON.parse(rBad.body).ok, false)
-check('streamOptions 校验次数', streamCalls.length, 1)
+check('streamOptions 校验次数', streamCalls.length, 0)
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`)
 process.exit(fail ? 1 : 0)

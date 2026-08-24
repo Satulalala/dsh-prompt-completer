@@ -1,9 +1,15 @@
 {
   "name": "dsh-prompt-completer",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "在 DSH 输入框工具行提供「补全」按钮：一键调用 LLM 把不完整的 prompt 补全并回填，省去来回澄清的 token 与时间。",
   "type": "module",
   "main": "lib/index.js",
+  "scripts": {
+    "test:host": "node tests/host.test.mjs",
+    "test:bundle": "node tests/bundle.test.mjs",
+    "test": "node tests/host.test.mjs && node tests/bundle.test.mjs",
+    "eval:speed": "node tools/eval-speed.mjs"
+  },
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
