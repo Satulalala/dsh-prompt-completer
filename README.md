@@ -98,6 +98,7 @@ pnpm add "file:<本插件目录绝对路径>"
     model: deepseek-v4-flash
     maxTokens: 320            # 输出预算（生成时长上限）
     timeoutMs: 10000          # 硬超时毫秒数（到点返回截断结果）
+    reasoningEffort: low      # 可选：固定推理强度（合法值取决于适配器，如 low/medium/high；用于压缩思考时间）
 ```
 
 **切换到官方 API 对比速度**：官方 key 有余量时，把 `provider` 改为 `deepseek-official` 并设 `forceRoute: true`，重启后用 `npm run eval:speed` 与 opencode-go 各测一轮对比（官方有默认开启的上下文硬盘缓存与补全专用端点，预期更快）。

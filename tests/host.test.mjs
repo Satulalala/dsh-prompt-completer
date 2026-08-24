@@ -225,6 +225,19 @@ check('status ok=true', sData.ok, true)
 check('status 暴露 provider', sData.config.provider, 'p')
 check('status 暴露 timeoutMs', sData.config.timeoutMs, 10000)
 check('status 暴露缓存条目数', typeof sData.cache.entries, 'number')
+check('status 暴露 reasoningEffort', sData.config.reasoningEffort, '')
+
+/* ---- cfg.reasoningEffort 兜底：body 不带时用 config；body 优先 ---- */
+apply(fakeCtx, { provider: 'p', model: 'm', reasoningEffort: 'low' })
+streamCalls = []
+const rRE = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 're-key' }))
+check('cfg.reasoningEffort 兜底生效', lastOptions.reasoningEffort, 'low')
+const rRE2 = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 're-key-2', reasoningEffort: 'high' }))
+check('body.reasoningEffort 覆盖 config', lastOptions.reasoningEffort, 'high')
+apply(fakeCtx, { provider: 'p', model: 'm' })
+streamCalls = []
+const rRE3 = await callHandler('POST', '/dsh-prompt-completer/complete', COMPLETE_HEADERS, JSON.stringify({ draft: 're-key-3' }))
+check('无 effort 时不带 reasoningEffort 字段', lastOptions.reasoningEffort, undefined)
 
 /* ---- 404 & bad body ---- */
 streamCalls = []
