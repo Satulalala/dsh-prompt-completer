@@ -2,6 +2,7 @@
 //
 // Usage:  node tools/eval-speed.mjs
 //         EVAL_PROVIDER=opencode-go EVAL_MODEL=deepseek-v4-flash node tools/eval-speed.mjs
+//         EVAL_EFFORT=off node tools/eval-speed.mjs   # 对比推理档位（如 off/low）
 //
 // Requires the DSH service running at http://127.0.0.1:3080 with the plugin
 // loaded (restart DSH first). Prints per-request latency/chars/truncated,
@@ -15,6 +16,7 @@
 const BASE = process.env.EVAL_BASE || 'http://127.0.0.1:3080'
 const PROVIDER = process.env.EVAL_PROVIDER || 'opencode-go'
 const MODEL = process.env.EVAL_MODEL || 'deepseek-v4-flash'
+const EFFORT = process.env.EVAL_EFFORT || ''
 const URL = BASE + '/dsh-prompt-completer/complete'
 
 const SAMPLES = [
@@ -40,7 +42,7 @@ async function complete(draft, extra) {
   const resp = await fetch(URL, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: BASE },
-    body: JSON.stringify({ draft, provider: PROVIDER, model: MODEL, ...(extra || {}) }),
+    body: JSON.stringify({ draft, provider: PROVIDER, model: MODEL, ...(EFFORT ? { reasoningEffort: EFFORT } : {}), ...(extra || {}) }),
   })
   const data = await resp.json()
   return { ms: Date.now() - t0, data }
