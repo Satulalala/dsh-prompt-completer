@@ -69,7 +69,6 @@ check('补全按钮有强调底色', typeof completeProps.style.background === '
 check('补全按钮有图标（svg）', (function count(n, c) { c = c || { n: 0 }; if (n == null) return c; if (Array.isArray(n)) { n.forEach((x) => count(x, c)); return c } if (n.type === 'svg') c.n += 1; count(n.children, c); return c })(completeBtn).n >= 1, true)
 
 /* ---- vagueness heuristics (six CO-STAR/RTF dimensions) ---- */
-function has(re, s) { re.lastIndex = 0; return re.test(s) }
 const { analyzePrompt } = moduleExports._internals
 check('空输入＝空泛', analyzePrompt('').vague, true)
 check('超短输入＝空泛', analyzePrompt('写').vague, true)
@@ -79,6 +78,36 @@ check('仅缺少数维度不强制弹窗（AI 可推断）', analyzePrompt('总�
 check('缺背景/角色/风格三�维=空泛', analyzePrompt('帮我对比方案A和方案B').vague, true)
 check('缺失项（报告命中背景）', analyzePrompt('总结这份报告的重点，不要超过500字，用表格输出').missing.join(','), '受众/角色,风格/语气')
 check('缺失项（最简场景）', analyzePrompt('帮我写一封邮件催客户尽快支付尾款和违约金').missing.join(','), '约束,风格/语气,输出格式')
+
+/* ---- 进度条监听器清理（防陈旧取消回调覆盖输入框） ---- */
+const { renderProgress } = moduleExports._internals
+globalThis.document = {
+  head: { appendChild() {} },
+  createElement: () => ({ style: {}, textContent: '', appendChild() {} }),
+}
+function fakeEl() {
+  const listeners = {}
+  return {
+    listeners,
+    textContent: '',
+    style: {},
+    setAttribute() {}, removeAttribute() {},
+    appendChild() {},
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn) },
+    removeEventListener(type, fn) { listeners[type] = (listeners[type] || []).filter((f) => f !== fn) },
+    fire(type) { (listeners[type] || []).forEach((f) => f({ type })) },
+  }
+}
+let cancels = 0
+const btnEl = fakeEl()
+renderProgress(btnEl, () => { cancels += 1 })
+check('进度条挂上 3 个监听器', ['click', 'mouseenter', 'mouseleave'].every((t) => (btnEl.listeners[t] || []).length === 1), true)
+btnEl.fire('click')
+check('运行中点击触发取消一次', cancels, 1)
+btnEl._dsProgressCleanup()
+check('finish 清理后监听器全移除', ['click', 'mouseenter', 'mouseleave'].every((t) => (btnEl.listeners[t] || []).length === 0), true)
+btnEl.fire('click')
+check('清理后旧取消回调不再触发', cancels, 1)
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`)
 process.exit(fail ? 1 : 0)
